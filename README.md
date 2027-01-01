@@ -2,7 +2,7 @@
 
 An offline, framework-independent verification CLI for **file-backed agent handoffs**. A controller defines the expected task first. A worker returns a receipt. A separate verifier checks the receipt and actual files before accepting a handoff.
 
-**Experimental MVP, version 0.1.0.** No claim of name uniqueness or production-readiness. Released under the MIT license; see LICENSE.
+**Experimental MVP, version 0.1.1.** No claim of name uniqueness or production-readiness. Released under the MIT license; see LICENSE.
 
 ## Why this exists
 
@@ -15,6 +15,14 @@ For example, an orchestrator requests a report and a trace under a dedicated out
 Designed for Python 3.9+ with only the standard library; the full version range is not tested. No package manager, API keys, daemon, or framework integration is required. Cross-platform production support is not claimed.
 
 ### Tested platforms (2027-01-01)
+
+The table below records v0.1.0 results; v0.1.1 adds targeted expiry, encoding and malformed-input regressions. The v0.1.1 test results are listed separately below; older platform results are not confirmation of the new version.
+
+| v0.1.1 platform | Python | Actual CLI/integration and clock tests |
+| --- | --- | --- |
+| Linux x86-64 | CPython 3.12.16 | 53 passed, 0 skipped, 0 failed |
+| Windows x64 | — | Not retested |
+| macOS | — | Not tested |
 
 | Platform | Python | Actual CLI results |
 | --- | --- | --- |
@@ -99,7 +107,7 @@ Dates above illustrate the schema and are not an executable fixture. demo.py mak
       ]
     }
 
-Use real digests instead of placeholders. The receipt must name precisely the expected IDs and paths and match the role and contract hash. Receipt completion must lie within the contract window, not be in the future, and verification must occur before or at expiration. Every required criterion must claim PASS and identify exactly its required evidence. Every declared file must be a regular file and match the receipt's SHA-256 (and the expected artifact hash in the contract if specified). No extra criteria or artifact IDs are accepted.
+Use real digests instead of placeholders. The receipt must name precisely the expected IDs and paths and match the role and contract hash. Receipt completion must lie within the contract window, not be in the future, and verification must occur before or at expiration. The verifier checks the clock again after hashing all artifacts, immediately before constructing a PASS result; the controller remains responsible for ensuring timely acceptance. Receipt and criterion status values must be strings; malformed types are INVALID. Every required criterion must claim PASS and identify exactly its required evidence. Every declared file must be a regular file and match the receipt's SHA-256 (and the expected artifact hash in the contract if specified). No extra criteria or artifact IDs are accepted.
 
 ### Optional history (controller maintains independently)
 
@@ -107,7 +115,7 @@ Use real digests instead of placeholders. The receipt must name precisely the ex
       {"task_id": "previous-task", "run_id": "previous-run", "receipt_id": "previous-receipt"}
     ]
 
-Use an empty array for the first run. A repeated receipt ID or globally unique run ID fails. An invalid or internally duplicated history is rejected. Without --history, replay detection is **not checked**, and the CLI explicitly reports that limitation. The CLI only reads the journal; it does not append entries, lock them, attest their completeness, or implement an atomic replay gate. For a real pipeline the controller must persist and check the authoritative history atomically before accepting another handoff.
+Use an empty array for the first run. A repeated receipt ID or globally unique run ID fails. An invalid or internally duplicated history is rejected as INVALID before checking whether the current identity duplicates a valid history entry. Without --history, replay detection is **not checked**, and the CLI explicitly reports that limitation. The CLI only reads the journal; it does not append entries, lock them, attest their completeness, or implement an atomic replay gate. For a real pipeline the controller must persist and check the authoritative history atomically before accepting another handoff.
 
 ## Exit codes and scope
 
@@ -117,7 +125,7 @@ Use an empty array for the first run. A repeated receipt ID or globally unique r
 | 1 | FAIL | Expected/observed data differ, evidence missing, unusable file, stale/failed receipt, or duplicate run/receipt. |
 | 2 | INVALID | Malformed input, invalid schema/required data, unsafe path syntax or bad command usage. |
 
-The JSON flag emits a single object for parsed valid CLI invocations (including verification failures and invalid input files). Argparse usage errors use standard stderr/exit 2. These codes describe validation outcomes, not every possible host or runtime failure.
+The JSON flag emits a single object for parsed valid CLI invocations (including verification failures and invalid input files). Argparse usage errors use standard stderr/exit 2. These codes describe validation outcomes, not every possible host or runtime failure. Text output escapes characters unsupported by the output encoding; JSON uses ASCII escapes.
 
 ## Trust boundaries and limitations
 

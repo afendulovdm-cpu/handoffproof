@@ -12,7 +12,7 @@ import re
 import stat
 import sys
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 MAX_JSON = 1024 * 1024
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 SHA_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -211,7 +211,14 @@ def sha_file(file, label):
         fail("file_error", f"{label}: could not hash a regular file ({exc.__class__.__name__})")
 
 
+def utc_now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
 def validate(contract, raw, receipt, root, history=None, now=None):
+    # The explicit now override remains a fixed clock for direct test callers.
+    # The CLI always samples the live clock both before and after file I/O.
+    clock = utc_now if now is None else lambda: now
     fields(contract, ("schema_version", "task_id", "run_id", "expected_role",
                       "issued_at", "expires_at", "artifact_root", "criteria", "artifacts"),
            name="contract")
@@ -236,11 +243,13 @@ def validate(contract, raw, receipt, root, history=None, now=None):
     start = timestamp(contract["issued_at"], "contract.issued_at")
     expiry = timestamp(contract["expires_at"], "contract.expires_at")
     completed = timestamp(receipt["completed_at"], "receipt.completed_at")
-    now = now or dt.datetime.now(dt.timezone.utc)
+    checked_at = clock()
     if expiry <= start:
         bad("invalid_time_window", "contract.expires_at must be later than issued_at")
-    if not start <= completed <= expiry or now > expiry or completed > now:
+    if not start <= completed <= expiry or checked_at > expiry or completed > checked_at:
         fail("stale_receipt", "receipt is outside the contract validity window or completed in the future")
+    if not isinstance(receipt["status"], str):
+        bad("invalid_schema", "receipt.status must be a string")
     if receipt["status"] != "PASS":
         fail("not_pass", "receipt status is not PASS")
     if history is not None:
@@ -255,8 +264,8 @@ def validate(contract, raw, receipt, root, history=None, now=None):
                 bad("invalid_history", "history repeats an accepted receipt_id or run_id")
             seen_receipt.add(item["receipt_id"])
             seen_run.add(item["run_id"])
-            if item["receipt_id"] == receipt["receipt_id"] or item["run_id"] == receipt["run_id"]:
-                fail("duplicate_receipt", "receipt_id or globally unique run_id already listed in history")
+        if receipt["receipt_id"] in seen_receipt or receipt["run_id"] in seen_run:
+            fail("duplicate_receipt", "receipt_id or globally unique run_id already listed in history")
     a_expected = indexed(contract["artifacts"], "id", "contract.artifacts")
     a_reported = indexed(receipt["artifacts"], "id", "receipt.artifacts")
     c_expected = indexed(contract["criteria"], "id", "contract.criteria")
@@ -293,6 +302,8 @@ def validate(contract, raw, receipt, root, history=None, now=None):
             bad("unknown_evidence", f"criterion {cid} requires an unknown artifact")
         measured = c_reported[cid]
         fields(measured, ("id", "status", "evidence"), name=f"receipt criterion {cid}")
+        if not isinstance(measured["status"], str):
+            bad("invalid_schema", f"criterion {cid}: status must be a string")
         if measured["status"] != "PASS":
             fail("criterion_not_pass", f"criterion {cid}: status is not PASS")
         provided = list_of_ids(measured["evidence"], f"criterion {cid}.evidence")
@@ -309,6 +320,10 @@ def validate(contract, raw, receipt, root, history=None, now=None):
         if a_reported[aid]["sha256"] != actual or ("sha256" in item and item["sha256"] != actual):
             fail("hash_mismatch", f"{name}: SHA-256 mismatch")
         verified.append({"id": aid, "path": item["path"], "sha256": actual})
+    # Hashing can take longer than the remaining validity window.
+    checked_at = clock()
+    if checked_at > expiry or completed > checked_at:
+        fail("stale_receipt", "receipt expired or is in the future at the final clock check")
     return {
         "status": "PASS", "task_id": contract["task_id"], "run_id": contract["run_id"],
         "receipt_id": receipt["receipt_id"], "role": receipt["role"],
@@ -318,17 +333,27 @@ def validate(contract, raw, receipt, root, history=None, now=None):
     }
 
 
+def print_text(message):
+    # Preserve ordinary Unicode terminals, but never fail solely because a
+    # diagnostic or status contains characters unavailable in stdout's codec.
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "ascii"
+        print(message.encode(encoding, errors="backslashreplace").decode(encoding))
+
+
 def emit(report, json_output):
     if json_output:
         print(json.dumps(report, ensure_ascii=True, indent=2))
     elif report["status"] == "PASS":
-        print(f"PASS: {report['task_id']} / {report['run_id']} — "
+        print_text(f"PASS: {report['task_id']} / {report['run_id']} - "
               f"{report['verified_criteria']} criterion claims linked to "
               f"{len(report['verified_artifacts'])} hash-verified artifact(s).")
         print("History checked." if report["history_checked"] else "History not supplied; replay not checked.")
         print(report["scope"])
     else:
-        print(f"{report['status']} [{report['code']}]: {report['message']}")
+        print_text(f"{report['status']} [{report['code']}]: {report['message']}")
 
 
 def main(argv=None):

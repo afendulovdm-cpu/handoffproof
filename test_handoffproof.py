@@ -4,11 +4,15 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import handoffproof
 
 from demo import build, stamp
 
@@ -35,14 +39,14 @@ class CliTests(unittest.TestCase):
             self.receipt["contract_sha256"] = hashlib.sha256(self.contract_path.read_bytes()).hexdigest()
         self.receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
 
-    def verify(self, code, error=None, use_history=True, root=None, json_output=True):
+    def verify(self, code, error=None, use_history=True, root=None, json_output=True, env=None):
         argv = [sys.executable, str(CLI), "verify", "--contract", str(self.contract_path),
                 "--receipt", str(self.receipt_path), "--root", str(root or self.root)]
         if use_history:
             argv += ["--history", str(self.history_path)]
         if json_output:
             argv.append("--json")
-        res = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=10, env=env)
         self.assertEqual(res.returncode, code, f"stdout={res.stdout}; stderr={res.stderr}")
         self.assertEqual(res.stderr, "")
         if json_output:
@@ -293,6 +297,53 @@ class CliTests(unittest.TestCase):
         self.receipt["artifacts"][0]["path"] = "invalid-\ud800.txt"
         self.save()
         self.verify(2, "unsafe_path")
+
+    def test_expiry_during_hashing(self):
+        # No sleeps or large files: sample a deterministic clock before and
+        # after actual artifact hashing. The final time is beyond expiry.
+        start = handoffproof.timestamp(self.receipt["completed_at"], "completed")
+        end = handoffproof.timestamp(self.contract["expires_at"], "expires")
+        with patch.object(handoffproof, "utc_now", side_effect=[start, end+timedelta(microseconds=1)]) as clock:
+            with self.assertRaises(handoffproof.Rejected) as exc:
+                handoffproof.validate(self.contract, self.contract_path.read_bytes(),
+                                      self.receipt, self.root, [])
+        self.assertEqual(exc.exception.code, "stale_receipt")
+        self.assertFalse(exc.exception.invalid)
+        self.assertEqual(clock.call_count, 2)
+
+    def test_final_clock_exact_expiry_passes(self):
+        start = handoffproof.timestamp(self.receipt["completed_at"], "completed")
+        end = handoffproof.timestamp(self.contract["expires_at"], "expires")
+        with patch.object(handoffproof, "utc_now", side_effect=[start, end]):
+            report = handoffproof.validate(self.contract, self.contract_path.read_bytes(),
+                                           self.receipt, self.root, [])
+        self.assertEqual(report["status"], "PASS")
+
+    def test_ascii_text_pass(self):
+        self.assertIn("PASS", self.verify(0, json_output=False,
+            env=dict(os.environ, PYTHONIOENCODING="ascii")))
+
+    def test_ascii_text_diagnostic(self):
+        self.receipt["unknown_é"] = 1
+        self.save()
+        out = self.verify(2, json_output=False, env=dict(os.environ, PYTHONIOENCODING="ascii"))
+        self.assertIn("INVALID [invalid_schema]", out)
+        self.assertIn("unknown_", out)
+
+    def test_invalid_receipt_status_type(self):
+        self.receipt["status"] = []
+        self.save()
+        self.verify(2, "invalid_schema")
+
+    def test_invalid_criterion_status_type(self):
+        self.receipt["criteria"][0]["status"] = None
+        self.save()
+        self.verify(2, "invalid_schema")
+
+    def test_invalid_history_precedes_matching_identity(self):
+        entry = {k: self.receipt[k] for k in ("task_id", "run_id", "receipt_id")}
+        self.history_path.write_text(json.dumps([entry, entry]))
+        self.verify(2, "invalid_history")
 
     def test_unknown_schema_field(self):
         self.receipt["other"] = 1
