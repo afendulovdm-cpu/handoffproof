@@ -1,0 +1,31 @@
+name: Public release platform QA
+on:
+  push:
+    branches: [qa/v0.1.1-rc2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  platform-qa:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact candidate source without credentials
+        shell: bash
+        run: |
+          set -eu
+          git init source
+          git -C source fetch --depth=1 https://github.com/afendulovdm-cpu/handoffproof.git e12b823ae2e6ad193d0e9b22e771874237a48a88
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "e12b823ae2e6ad193d0e9b22e771874237a48a88"
+      - name: Run existing CLI suite against candidate commit
+        shell: bash
+        working-directory: source
+        run: |
+          set -eu
+          python -c "import platform,sys; print(platform.platform()); print(sys.version)"
+          PYTHONWARNINGS=error python -m unittest -v test_handoffproof.py
