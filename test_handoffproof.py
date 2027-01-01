@@ -345,6 +345,40 @@ class CliTests(unittest.TestCase):
         self.history_path.write_text(json.dumps([entry, entry]))
         self.verify(2, "invalid_history")
 
+    def test_reserved_windows_device_names(self):
+        names = ("CON", "prn.txt", "aux.data", "NUL .txt", "CONIN$", "conout$.log",
+                 "COM1", "com9.log", "LPT1.txt", "lpt9", "COM¹.txt", "lpt²", "LPT³.log")
+        for name in names:
+            with self.subTest(name=name):
+                self.contract["artifacts"][0]["path"] = "nested/" + name
+                self.receipt["artifacts"][0]["path"] = "nested/" + name
+                self.save()
+                self.verify(2, "unsafe_path", env=dict(os.environ, PYTHONWARNINGS="error"))
+
+    def test_reserved_windows_artifact_root(self):
+        self.contract["artifact_root"] = "nested/NUL.txt"
+        self.save()
+        self.verify(2, "unsafe_path")
+
+    def test_windows_reserved_fallback_and_valid_names(self):
+        # Exercise fallback explicitly even on 3.13+ and preserve the original
+        # spelling/identity of ordinary filenames (no normalization).
+        reserved = ("CON", "nul .txt", "COM¹", "lpt².txt", "COM³", "conin$.x")
+        good = ("COM10", "LPT0", "CONSOLE.txt", "NULled", "report-².txt", "COM.report")
+        for native in (getattr(handoffproof.ntpath, "isreserved", None), None):
+            with patch.object(handoffproof.ntpath, "isreserved", native, create=True):
+                for name in reserved:
+                    with self.subTest(name=name, native=bool(native)):
+                        with self.assertRaises(handoffproof.Rejected) as exc:
+                            handoffproof.path_parts(name, "path")
+                        self.assertEqual(exc.exception.code, "unsafe_path")
+                for name in good:
+                    with self.subTest(name=name, native=bool(native)):
+                        self.assertEqual(handoffproof.path_parts(name, "path"), (name,))
+
+    def test_cli_no_deprecation_warning(self):
+        self.verify(0, env=dict(os.environ, PYTHONWARNINGS="error"))
+
     def test_unknown_schema_field(self):
         self.receipt["other"] = 1
         self.save()

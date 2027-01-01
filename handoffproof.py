@@ -6,6 +6,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import ntpath
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -123,6 +124,22 @@ def indexed(records, key, label):
     return result
 
 
+def reserved_windows_component(component):
+    # Apply Windows rules on every host. ntpath.isreserved was introduced in
+    # Python 3.13; older runtimes use a conservative DOS-device-name check.
+    # The input is a single component, already checked for unsafe punctuation,
+    # trailing dots/spaces, controls and separators by path_parts.
+    native = getattr(ntpath, "isreserved", None)
+    if native is not None and native(component):
+        return True
+    # Device names remain reserved before an extension, including a space
+    # before the dot and the Windows-recognized superscript digits 1, 2, 3.
+    stem = component.split(".", 1)[0].rstrip(" ").upper()
+    return (stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+            or (len(stem) == 4 and stem[:3] in {"COM", "LPT"}
+                and stem[3] in "123456789¹²³"))
+
+
 def path_parts(value, label, allow_dot=False):
     if allow_dot and value == ".":
         return ()
@@ -136,7 +153,7 @@ def path_parts(value, label, allow_dot=False):
         if (c in ("", ".", "..") or c[-1:] in (" ", ".")
                 or any(ord(x) < 32 or ord(x) == 127 or 0xD800 <= ord(x) <= 0xDFFF
                        or x in '<>"|?*' for x in c)
-                or PureWindowsPath(c).is_reserved()):
+                or reserved_windows_component(c)):
             bad("unsafe_path", f"{label} contains an unsafe path component")
     return tuple(chunks)
 

@@ -16,13 +16,22 @@ Designed for Python 3.9+ with only the standard library; the full version range 
 
 ### Tested platforms (2027-01-01)
 
-The table below records v0.1.0 results; v0.1.1 adds targeted expiry, encoding and malformed-input regressions. The v0.1.1 test results are listed separately below; older platform results are not confirmation of the new version.
+The table below records v0.1.0 results; v0.1.1 adds targeted expiry, encoding and malformed-input regressions. The initial v0.1.1 candidate results are listed separately below; the reserved-path compatibility fix is not yet verified by a new hosted CI run. Older platform results are not confirmation of the latest candidate.
 
 | v0.1.1 platform | Python | Actual CLI/integration and clock tests |
 | --- | --- | --- |
 | Linux x86-64 | CPython 3.12.16 | 53 passed, 0 skipped, 0 failed |
 | Windows x64 | — | Not retested |
 | macOS | — | Not tested |
+
+| v0.1.1 reserved-path compatibility fix | Python | Actual local results |
+| --- | --- | --- |
+| Linux x86-64 | CPython 3.12.16 | 57 passed, 0 skipped, 0 failed |
+| Linux x86-64 | CPython 3.13.5 | 57 passed, 0 skipped, 0 failed |
+| Windows x64 | — | Updated candidate not retested |
+| macOS | — | Updated candidate not retested |
+
+Both local runs used warnings-as-errors. The earlier hosted candidate passed on Windows but failed on Ubuntu/macOS due to the deprecated or removed pathlib reserved-name API. The new compatibility fix requires a fresh hosted CI run before claiming those platforms pass.
 
 | Platform | Python | Actual CLI results |
 | --- | --- | --- |
@@ -80,7 +89,7 @@ All three control files are bounded UTF-8 JSON, maximum 1 MiB per file. Objects 
 Dates above illustrate the schema and are not an executable fixture. demo.py makes fresh dates.
 
 - Supply --root yourself; use a dedicated local directory, not a broad home/filesystem root. Never accept root from the worker.
-- artifact_root is relative to that directory: output, nested paths, or . for the root itself. Artifact paths are relative to that artifact root. Both use forward-slash relative paths; absolute, drive-qualified, traversal, backslash, reserved-name and ambiguous paths are rejected. Symbolic links and Windows reparse points within the validation boundary, including the boundary itself, are rejected. Trusted system-level symlink ancestors above the selected root may be canonicalized.
+- artifact_root is relative to that directory: output, nested paths, or . for the root itself. Artifact paths are relative to that artifact root. Both use forward-slash relative paths; absolute, drive-qualified, traversal, backslash, reserved-name and ambiguous paths are rejected. Windows reserved device names (including names with extensions and COM/LPT superscript digits) are rejected on every host. Python 3.13+ uses ntpath.isreserved alongside a conservative device-name check; older runtimes use the device-name check and the same component syntax rules. This is a conservative lexical policy, not a complete Windows filesystem security guarantee. Symbolic links and Windows reparse points within the validation boundary, including the boundary itself, are rejected. Trusted system-level symlink ancestors above the selected root may be canonicalized.
 - Criteria and artifacts must be nonempty and unique. Every criterion requires a nonempty list of declared artifact IDs. Artifact paths must be unique (case-insensitive comparison). A contract artifact may include sha256 if the controller already knows the expected bytes; when absent the verifier checks the receipt's reported hash against the actual bytes, not a pre-authorized content digest.
 - The verifier uses the contract's exact bytes, not a JSON reserialization. Preserve them.
 
